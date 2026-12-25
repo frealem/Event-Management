@@ -5,7 +5,6 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 
 def health_check(_request):
-    # Simple liveness probe for Docker / load balancers
     return JsonResponse({"status": "ok"})
 
 

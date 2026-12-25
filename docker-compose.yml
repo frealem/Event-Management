@@ -1,16 +1,15 @@
 services:
   db:
-    image: postgres:16-alpine # Lightweight official Postgres database
+    image: postgres:16-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ticketing}
       POSTGRES_USER: ${POSTGRES_USER:-ticketing_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticketing_pass}
     ports:
-      - "5432:5432" # Lets you inspect tables from your host machine
+      - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data # Keeps DB data across container restarts
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
-      # Waits until Postgres actually accepts SQL queries (avoids startup crashes)
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
@@ -18,25 +17,29 @@ services:
 
   backend:
     build:
-      context: ./backend # Builds image from backend/Dockerfile
+      context: ./backend
     env_file:
-      - .env # Loads DB & Django settings into the container
-    command: >
-      sh -c "python manage.py migrate --noinput &&
-             python manage.py seed_data &&
-             gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2"
-      # 1) Create/update DB tables, 2) seed demo accounts safely, 3) serve API
+      - .env
+    # Exec-form list avoids YAML folding + shell-comment parsing bugs
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        python manage.py migrate --noinput
+        python manage.py seed_data
+        gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2
     ports:
       - "8000:8000"
     depends_on:
       db:
-        condition: service_healthy # Do not start Django until Postgres is ready
+        condition: service_healthy
 
   frontend:
     build:
-      context: ./frontend # Builds image from frontend/Dockerfile
+      context: ./frontend
     environment:
-      - VITE_API_URL=http://localhost:8000/api # API base URL for React/TS
+      - VITE_API_URL=http://localhost:8000/api
     ports:
       - "5173:5173"
     depends_on:

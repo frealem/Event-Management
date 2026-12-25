@@ -14,15 +14,15 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "corsheaders",        # CORS middleware for React/Vite
-    "rest_framework",     # DRF API toolkit
-    "rest_framework_simplejwt", # JWT tokens
-    "ticketing",          # Our domain app
+    "corsheaders",       
+    "rest_framework",     
+    "rest_framework_simplejwt", 
+    "ticketing",  
 ]
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
-    "corsheaders.middleware.CorsMiddleware", # Must sit before CommonMiddleware
+    "corsheaders.middleware.CorsMiddleware", 
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -34,7 +34,7 @@ MIDDLEWARE = [
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 
-# Point Django to our custom User model BEFORE the first migration
+
 AUTH_USER_MODEL = "ticketing.User"
 
 DATABASES = {
@@ -56,14 +56,13 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ),
-    # Deny-by-default: endpoints require auth unless explicitly marked AllowAny
-    "DEFAULT_PERMISSION_CLASSES": (
+        "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     ),
 }
 
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "Africa/Addis_Ababa" # Matches EAT deadline
+TIME_ZONE = "Africa/Addis_Ababa"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
