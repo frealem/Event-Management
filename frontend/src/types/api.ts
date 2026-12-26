@@ -1,4 +1,3 @@
-// src/types/api.ts
 export type UserRole = "ORGANIZER" | "ATTENDEE" | "DOOR_STAFF";
 
 export interface User {

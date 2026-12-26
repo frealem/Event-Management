@@ -1,11 +1,8 @@
-// src/components/DoorStaffView.tsx
 import React, { useState } from "react";
 import { ApiError, apiRequest } from "../api/client";
-import { useAuth } from "../auth/authContext";
 import type { CheckinResponse } from "../types/api";
 
 export const DoorStaffView: React.FC = () => {
-  const { accessToken } = useAuth();
   const [code, setCode] = useState("");
   const [verdict, setVerdict] = useState<CheckinResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -18,7 +15,7 @@ export const DoorStaffView: React.FC = () => {
     try {
       const res = await apiRequest<CheckinResponse>("/checkin/", {
         method: "POST",
-        token: accessToken,
+        auth: true,
         body: { code: trimmed },
       });
       setVerdict(res);
@@ -41,35 +38,40 @@ export const DoorStaffView: React.FC = () => {
   const allowed = verdict?.result === "ALLOWED";
 
   return (
-    <section style={{ maxWidth: 480, display: "grid", gap: 16 }}>
-      <form onSubmit={handleVerify} style={{ display: "flex", gap: 8 }}>
+    <div className="mx-auto max-w-xl space-y-6">
+      <form onSubmit={handleVerify} className="flex gap-2">
         <input
-          placeholder="Scan or paste ticket code"
+          autoFocus
           value={code}
           onChange={(e) => setCode(e.target.value)}
-          style={{ flex: 1, padding: 8 }}
-          autoFocus
+          placeholder="Scan or paste ticket token"
+          className="flex-1 border border-black bg-white px-3 py-2.5 font-mono text-sm focus:outline-2 focus:outline-black"
         />
-        <button type="submit" disabled={loading}>
-          {loading ? "Checking..." : "Verify Entry"}
+        <button
+          type="submit"
+          disabled={loading}
+          className="border border-black bg-black px-5 py-2.5 text-sm font-semibold text-white hover:bg-white hover:text-black disabled:opacity-50 transition-colors"
+        >
+          {loading ? "Verifying..." : "Verify"}
         </button>
       </form>
 
       {verdict && (
         <div
-          style={{
-            padding: 16,
-            borderRadius: 6,
-            background: allowed ? "#dcfce7" : "#fee2e2",
-            color: allowed ? "#14532d" : "#7f1d1d",
-            border: `1px solid ${allowed ? "#16a34a" : "#dc2626"}`,
-          }}
+          className={`border-2 p-6 ${
+            allowed
+              ? "border-black bg-black text-white"
+              : "border-black bg-neutral-100 text-black"
+          }`}
         >
-          <div style={{ fontSize: 20, fontWeight: 700 }}>{verdict.result}</div>
-          <div>Ticket: {verdict.ticket_code}</div>
-          {verdict.detail && <div>{verdict.detail}</div>}
+          <div className="text-xs font-bold uppercase tracking-widest opacity-80">
+            Gate Verdict
+          </div>
+          <div className="mt-1 text-3xl font-black tracking-tight">{verdict.result}</div>
+          <div className="mt-2 break-all font-mono text-xs">{verdict.ticket_code}</div>
+          {verdict.detail && <div className="mt-2 text-sm">{verdict.detail}</div>}
         </div>
       )}
-    </section>
+    </div>
   );
 };

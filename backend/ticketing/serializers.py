@@ -7,20 +7,30 @@ User = get_user_model()
 
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, min_length=8)
+    role = serializers.ChoiceField(choices=["ATTENDEE", "ORGANIZER"])
+
     class Meta:
         model = User
-        fields = ["id", "email", "username", "password"]
+        fields = ("id", "email", "password", "role")
+
+    def validate_email(self, value):
+        email = value.strip().lower()
+        if User.objects.filter(email=email).exists():
+            raise serializers.ValidationError("An account with this email already exists.")
+        return email
 
     def create(self, validated_data):
+        email = validated_data["email"]
         return User.objects.create_user(
-            email=validated_data["email"],
-            username=validated_data["username"],
+            username=email,
+            email=email,
             password=validated_data["password"],
-            role=User.Role.ATTENDEE,
+            role=validated_data["role"],
         )
 class EventSerializer(serializers.ModelSerializer):
     tickets_remaining = serializers.SerializerMethodField()
     checked_in_count = serializers.SerializerMethodField()
+    is_published = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -35,14 +45,26 @@ class EventSerializer(serializers.ModelSerializer):
             "tickets_remaining",
             "checked_in_count",
             "status",
+            "is_published",
         ]
-        read_only_fields = ["id", "organizer", "tickets_sold", "tickets_remaining", "checked_in_count"]
+        read_only_fields = [
+            "id",
+            "organizer",
+            "tickets_sold",
+            "tickets_remaining",
+            "checked_in_count",
+            "status",
+            "is_published",
+        ]
 
-        def get_tickets_remaining(self, obj):
-            return max(obj.capacity - obj.tickets_sold, 0)
+    def get_tickets_remaining(self, obj):
+        return max(obj.capacity - obj.tickets_sold, 0)
 
-        def get_checked_in_count(self, obj):
-            return obj.tickets.filter(status=Ticket.Status.CHECKED_IN).count()
+    def get_checked_in_count(self, obj):
+        return obj.tickets.filter(status=Ticket.Status.CHECKED_IN).count()
+
+    def get_is_published(self, obj):
+        return getattr(obj, "status", None) == Event.Status.PUBLISHED
 
 class CheckoutRequestSerializer(serializers.Serializer):
     quantity = serializers.IntegerField(min_value=1, max_value=20)
