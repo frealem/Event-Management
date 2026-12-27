@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { ApiError, apiRequest } from "../api/client";
 import type { CheckinResponse } from "../types/api";
+import { QrScanner } from "./QrScanner";
 
 interface ScanRecord extends CheckinResponse {
   scanned_at: string;
@@ -12,12 +13,13 @@ type BackendCheckinPayload = Partial<CheckinResponse> & {
   reason?: string;
 };
 
-declare global {
-  interface Window {
-    BarcodeDetector?: new (opts?: { formats?: string[] }) => {
-      detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
-    };
-  }
+function extractToken(raw: string): string {
+  const cleaned = raw.replace(/[\r\n]+/g, "").trim();
+  // Support URLs or prefixed payloads like TICKETGATE:1:<token>
+  const prefixMatch = cleaned.match(/^(?:TICKETGATE:\d+:)?(.+)$/i);
+  const candidate = prefixMatch ? prefixMatch[1] : cleaned;
+  const queryToken = candidate.match(/[?&](?:code|token)=([^&]+)/i);
+  return decodeURIComponent(queryToken ? queryToken[1] : candidate).trim();
 }
 
 function normalizeVerdict(
@@ -46,7 +48,9 @@ function normalizeVerdict(
 
 function playBeep(kind: "ALLOWED" | "DENIED") {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
@@ -60,13 +64,12 @@ function playBeep(kind: "ALLOWED" | "DENIED") {
     osc.stop(ctx.currentTime + (kind === "ALLOWED" ? 0.12 : 0.25));
     setTimeout(() => void ctx.close(), 350);
   } catch {
-    // Ignore audio errors on restricted devices
+    // Ignore audio restrictions
   }
 }
 
 export const DoorStaffView: React.FC = () => {
   const inputRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const inFlightRef = useRef(false);
   const lastScanRef = useRef<{ code: string; at: number } | null>(null);
 
@@ -74,39 +77,32 @@ export const DoorStaffView: React.FC = () => {
   const [eventId, setEventId] = useState("");
   const [autoClearOnAllow, setAutoClearOnAllow] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
 
   const [verdict, setVerdict] = useState<ScanRecord | null>(null);
   const [history, setHistory] = useState<ScanRecord[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const cameraSupported =
-    typeof window !== "undefined" &&
-    typeof window.BarcodeDetector === "function" &&
-    !!navigator.mediaDevices?.getUserMedia;
-
   async function verifyCode(rawInput: string) {
-    const trimmed = rawInput.replace(/[\r\n]+/g, "").trim();
-    if (!trimmed) return;
+    const token = extractToken(rawInput);
+    if (!token) return;
 
-    // Prevent duplicate request if a scanner/camera emits the same code within 1.2s
     const now = Date.now();
     if (
       lastScanRef.current &&
-      lastScanRef.current.code === trimmed &&
-      now - lastScanRef.current.at < 1200
+      lastScanRef.current.code === token &&
+      now - lastScanRef.current.at < 1500
     ) {
       return;
     }
     if (inFlightRef.current) return;
 
     inFlightRef.current = true;
-    lastScanRef.current = { code: trimmed, at: now };
+    lastScanRef.current = { code: token, at: now };
+    setCode(token);
     setLoading(true);
 
     try {
-      const body: { code: string; event_id?: number } = { code: trimmed };
+      const body: { code: string; event_id?: number } = { code: token };
       if (eventId.trim()) {
         const parsed = Number.parseInt(eventId.trim(), 10);
         if (Number.isFinite(parsed)) body.event_id = parsed;
@@ -119,7 +115,7 @@ export const DoorStaffView: React.FC = () => {
       });
 
       const normalized: ScanRecord = {
-        ...normalizeVerdict(res, trimmed, 200),
+        ...normalizeVerdict(res, token, 200),
         scanned_at: new Date().toLocaleTimeString(),
       };
       setVerdict(normalized);
@@ -133,13 +129,13 @@ export const DoorStaffView: React.FC = () => {
       if (err instanceof ApiError) {
         const payload = (err.payload ?? {}) as BackendCheckinPayload;
         normalized = {
-          ...normalizeVerdict(payload, trimmed, err.status, err.message),
+          ...normalizeVerdict(payload, token, err.status, err.message),
           scanned_at: new Date().toLocaleTimeString(),
         };
       } else {
         normalized = {
           result: "INVALID",
-          ticket_code: trimmed,
+          ticket_code: token,
           detail: "Network error — could not reach gate server.",
           scanned_at: new Date().toLocaleTimeString(),
         };
@@ -159,65 +155,12 @@ export const DoorStaffView: React.FC = () => {
     await verifyCode(code);
   }
 
-  // Camera QR loop (when toggled on)
-  useEffect(() => {
-    if (!cameraActive || !cameraSupported || !window.BarcodeDetector) return;
-
-    let cancelled = false;
-    let stream: MediaStream | null = null;
-    let rafId = 0;
-
-    async function startCamera() {
-      setCameraError(null);
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
-          audio: false,
-        });
-        if (cancelled || !videoRef.current) return;
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-
-        const detector = new window.BarcodeDetector!({ formats: ["qr_code"] });
-
-        const tick = async () => {
-          if (cancelled) return;
-          const video = videoRef.current;
-          if (video && video.readyState >= 2 && !inFlightRef.current) {
-            try {
-              const codes = await detector.detect(video);
-              const first = codes[0]?.rawValue?.trim();
-              if (first) {
-                setCode(first);
-                await verifyCode(first);
-              }
-            } catch {
-              // Ignore transient frame decode errors
-            }
-          }
-          rafId = requestAnimationFrame(() => void tick());
-        };
-
-        rafId = requestAnimationFrame(() => void tick());
-      } catch (err) {
-        setCameraError(err instanceof Error ? err.message : "Camera permission denied.");
-        setCameraActive(false);
-      }
-    }
-
-    void startCamera();
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(rafId);
-      stream?.getTracks().forEach((t) => t.stop());
-    };
-  }, [cameraActive, cameraSupported]);
-
   const stats = useMemo(() => {
     const allowed = history.filter((h) => h.result === "ALLOWED").length;
     const duplicates = history.filter((h) => h.result === "ALREADY_USED").length;
-    const invalid = history.filter((h) => h.result === "INVALID" || h.result === "CANCELLED").length;
+    const invalid = history.filter(
+      (h) => h.result === "INVALID" || h.result === "CANCELLED"
+    ).length;
     return { total: history.length, allowed, duplicates, invalid };
   }, [history]);
 
@@ -252,7 +195,7 @@ export const DoorStaffView: React.FC = () => {
             Gate Scanner & Check-In
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            USB scanners, pasted codes, and camera QR reads are deduplicated automatically.
+            Scan QR codes with your phone/webcam camera, upload a photo, or use a USB scanner.
           </p>
         </div>
 
@@ -264,19 +207,6 @@ export const DoorStaffView: React.FC = () => {
           >
             Sound: {soundEnabled ? "On" : "Off"}
           </button>
-          {cameraSupported && (
-            <button
-              type="button"
-              onClick={() => setCameraActive((c) => !c)}
-              className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                cameraActive
-                  ? "bg-rose-600 text-white hover:bg-rose-700"
-                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {cameraActive ? "Stop Camera" : "Use Camera QR"}
-            </button>
-          )}
           {history.length > 0 && (
             <button
               type="button"
@@ -293,26 +223,6 @@ export const DoorStaffView: React.FC = () => {
         </div>
       </div>
 
-      {cameraError && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
-          {cameraError}
-        </div>
-      )}
-
-      {cameraActive && (
-        <div className="overflow-hidden rounded-3xl border border-slate-900 bg-slate-950 p-3 shadow-md">
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            className="mx-auto max-h-72 w-full rounded-2xl object-cover"
-          />
-          <p className="mt-2 text-center text-xs text-slate-300">
-            Point camera at attendee QR code — verifies automatically on detect.
-          </p>
-        </div>
-      )}
-
       {/* Session KPI Strip */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
@@ -320,88 +230,94 @@ export const DoorStaffView: React.FC = () => {
           <p className="mt-1 text-2xl font-bold text-slate-900">{stats.total}</p>
         </div>
         <div className="rounded-2xl border border-emerald-100 bg-white p-4 shadow-xs">
-          <p className="text-[11px] font-semibold tracking-wider text-emerald-700 uppercase">Allowed</p>
+          <p className="text-[11px] font-semibold tracking-wider text-emerald-700 uppercase">
+            Allowed
+          </p>
           <p className="mt-1 text-2xl font-bold text-emerald-600">{stats.allowed}</p>
         </div>
         <div className="rounded-2xl border border-amber-100 bg-white p-4 shadow-xs">
-          <p className="text-[11px] font-semibold tracking-wider text-amber-700 uppercase">Duplicates</p>
+          <p className="text-[11px] font-semibold tracking-wider text-amber-700 uppercase">
+            Duplicates
+          </p>
           <p className="mt-1 text-2xl font-bold text-amber-600">{stats.duplicates}</p>
         </div>
         <div className="rounded-2xl border border-rose-100 bg-white p-4 shadow-xs">
-          <p className="text-[11px] font-semibold tracking-wider text-rose-700 uppercase">Denied</p>
+          <p className="text-[11px] font-semibold tracking-wider text-rose-700 uppercase">
+            Denied
+          </p>
           <p className="mt-1 text-2xl font-bold text-rose-600">{stats.invalid}</p>
         </div>
       </section>
 
-      {/* Scanner Card */}
-      <form
-        onSubmit={(e) => void handleVerify(e)}
-        className="space-y-4 rounded-3xl border border-slate-200/90 bg-white p-6 shadow-xs"
-      >
-        <div className="grid gap-3 sm:grid-cols-4">
-          <div className="sm:col-span-3">
-            <label
-              htmlFor="ticket-code"
-              className="block text-xs font-semibold tracking-wide text-slate-600 uppercase"
-            >
-              Ticket Token / Code
-            </label>
-            <input
-              ref={inputRef}
-              id="ticket-code"
-              autoFocus
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              onPaste={(e) => {
-                const pasted = e.clipboardData.getData("text").trim();
-                if (pasted) {
-                  e.preventDefault();
-                  setCode(pasted);
-                  void verifyCode(pasted);
-                }
-              }}
-              placeholder="Scan QR/barcode or paste ticket token"
-              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 font-mono text-sm text-slate-900 transition focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-600/15 focus:outline-none"
-            />
+      {/* Camera QR + Manual Input */}
+      <section className="space-y-5 rounded-3xl border border-slate-200/90 bg-white p-6 shadow-xs">
+        <QrScanner paused={loading} onScan={(decoded) => void verifyCode(decoded)} />
+
+        <form onSubmit={(e) => void handleVerify(e)} className="space-y-4 border-t border-slate-100 pt-5">
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="ticket-code"
+                className="block text-xs font-semibold tracking-wide text-slate-600 uppercase"
+              >
+                Ticket Token / Code
+              </label>
+              <input
+                ref={inputRef}
+                id="ticket-code"
+                autoFocus
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text").trim();
+                  if (pasted) {
+                    e.preventDefault();
+                    void verifyCode(pasted);
+                  }
+                }}
+                placeholder="USB scanner input or paste token"
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 font-mono text-sm text-slate-900 transition focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-600/15 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="event-id"
+                className="block text-xs font-semibold tracking-wide text-slate-600 uppercase"
+              >
+                Event ID
+              </label>
+              <input
+                id="event-id"
+                value={eventId}
+                onChange={(e) => setEventId(e.target.value)}
+                placeholder="Optional"
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 transition focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-600/15 focus:outline-none"
+              />
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="event-id"
-              className="block text-xs font-semibold tracking-wide text-slate-600 uppercase"
-            >
-              Event ID
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
+              <input
+                type="checkbox"
+                checked={autoClearOnAllow}
+                onChange={(e) => setAutoClearOnAllow(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
+              />
+              Clear input automatically after ALLOWED scan
             </label>
-            <input
-              id="event-id"
-              value={eventId}
-              onChange={(e) => setEventId(e.target.value)}
-              placeholder="Optional"
-              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 transition focus:border-indigo-600 focus:bg-white focus:ring-2 focus:ring-indigo-600/15 focus:outline-none"
-            />
+
+            <button
+              type="submit"
+              disabled={loading || !code.trim()}
+              className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              {loading ? "Verifying ticket..." : "Verify & Check In"}
+            </button>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
-            <input
-              type="checkbox"
-              checked={autoClearOnAllow}
-              onChange={(e) => setAutoClearOnAllow(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
-            />
-            Clear input automatically after ALLOWED scan
-          </label>
-
-          <button
-            type="submit"
-            disabled={loading || !code.trim()}
-            className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-          >
-            {loading ? "Verifying ticket..." : "Verify & Check In"}
-          </button>
-        </div>
-      </form>
+        </form>
+      </section>
 
       {/* Gate Verdict Banner */}
       {verdict && (
