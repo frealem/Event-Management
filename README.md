@@ -15,6 +15,10 @@ The goal was simple: let attendees buy tickets and get a QR code, let organizers
 - **Frontend (`frontend/`):** React, TypeScript, Vite, `html5-qrcode`
 - **Backend (`backend/`):** Django, Django REST Framework, PostgreSQL, `qrcode`, JWT auth
 
+## Demo Account For Doorstaff 
+
+email: staff@example.com  password: Pass1234!
+
 ## Steps to Check the Project
 
 ```bash
@@ -24,3 +28,5 @@ cp .env.example .env
 docker compose up -d --build
 docker compose exec backend python manage.py migrate
 docker compose exec backend python manage.py createsuperuser
+
+
